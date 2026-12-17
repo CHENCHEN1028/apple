@@ -1,0 +1,50 @@
+name: Build FlowLedger IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'FlowLedger/**'
+      - 'FlowLedger.xcodeproj/**'
+      - 'Tests/**'
+permissions:
+  contents: read
+jobs:
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Xcode and SDK
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          xcodebuild -list -project FlowLedger.xcodeproj
+      - name: Run core tests
+        run: |
+          swiftc FlowLedger/Core.swift Tests/main.swift -o "$RUNNER_TEMP/flowledger-tests"
+          "$RUNNER_TEMP/flowledger-tests"
+      - name: Build for physical iPhone without signing
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -project FlowLedger.xcodeproj -scheme FlowLedger -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/FlowLedgerDerived" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= ARCHS=arm64 ONLY_ACTIVE_ARCH=NO build 2>&1 | tee "$RUNNER_TEMP/build.log"
+      - name: Package and verify IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/FlowLedgerDerived/Build/Products/Release-iphoneos/FlowLedger.app"
+          test -f "$APP/Info.plist"
+          EXEC=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")
+          test -x "$APP/$EXEC"
+          xcrun lipo -verify_arch arm64 "$APP/$EXEC"
+          mkdir -p "$RUNNER_TEMP/package/Payload" dist
+          ditto "$APP" "$RUNNER_TEMP/package/Payload/FlowLedger.app"
+          (cd "$RUNNER_TEMP/package" && /usr/bin/zip -qry "$GITHUB_WORKSPACE/dist/FlowLedger-unsigned.ipa" Payload)
+          unzip -t dist/FlowLedger-unsigned.ipa
+          shasum -a 256 dist/FlowLedger-unsigned.ipa > dist/SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FlowLedger-iPhone-IPA
+          path: dist/
+          if-no-files-found: error
